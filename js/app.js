@@ -14,10 +14,23 @@ const store = {
 const uid = () => Math.random().toString(36).slice(2, 10);
 const AV_COLORS = ['#e76f51', '#2a9d8f', '#8e5bd6', '#e9a23b', '#3a86ff', '#d6336c', '#38b000'];
 function avColor(id, v) { const i = v ? v.players.findIndex(p => p.id === id) : 0; return AV_COLORS[(i < 0 ? 0 : i) % AV_COLORS.length]; }
-function avatar(p, v) { return `<span class="av" style="background:${avColor(p.id, v)}">${esc((p.name || '?').trim()[0] || '?').toUpperCase()}</span>`; }
+function avatar(p, v) { const n = (p.bot ? (p.name || '').replace(/^Bot /, '') : p.name) || '?'; return `<span class="av" style="background:${avColor(p.id, v)}">${esc(n.trim()[0] || '?').toUpperCase()}</span>`; }
+
+function loadJSON(k, d) { try { const v = JSON.parse(store.get(k, 'null')); return v && typeof v === 'object' ? v : d; } catch (e) { return d; } }
+// Last choices, kept for the next game and across reloads: quick-game bots, level and rules; the host's online rules
+function quickPrefs() {
+  const q = loadJSON('cabo-quick', {});
+  return {
+    bots: Math.min(5, Math.max(1, Math.round(+q.bots) || 2)),
+    level: BOT_LEVELS.includes(q.level) ? q.level : 'normal',
+    rules: sanitizeRules(q.rules || {}),
+  };
+}
+function saveQuick(q) { store.set('cabo-quick', JSON.stringify(q)); }
+const onlineRules = () => sanitizeRules(loadJSON('cabo-rules', {}));
 
 const App = {
-  mode: null, code: null, pid: null,
+  mode: null, code: null, pid: null, quickOpen: false, codeErr: '', quick: false,
   name: store.get('cabo-name', ''),
   style: store.get('cabo-style', 'classic'),
   V: null, lastSeq: null, snapMode: false, showResults: true,
@@ -58,12 +71,13 @@ function startHost({ code, saved, quick } = {}) {
   App.mode = 'host';
   App.code = code || genCode();
   if (saved) { App.pid = saved.pid; Engine.load(JSON.parse(saved.s)); }
-  else { App.pid = 'h-' + uid(); Engine.create(App.pid, App.name || t('you')); }
+  else { App.pid = 'h-' + uid(); Engine.create(App.pid, App.name || t('you')); Engine.setRules(quick ? quick.rules : onlineRules()); }
+  App.quick = !!(quick || (saved && Engine.state.players.every(p => p.bot || p.id === App.pid) && Engine.state.phase !== 'lobby'));
   Engine.onChange = hostBroadcast;
   history.replaceState(null, '', '#' + App.code);
   store.sset('cabo-hosting-' + App.code, '1');
   openHostPeer(0);
-  if (quick) { Engine.addBot(); Engine.addBot(); Engine.startGame(); }
+  if (quick) { for (let i = 0; i < quick.bots; i++) Engine.addBot(quick.level); Engine.startGame(); }
   Engine.kick();
 }
 
@@ -116,6 +130,7 @@ function startGuest(code) {
   App.pid = store.sget('cabo-pid-' + code) || ('g-' + uid());
   store.sset('cabo-pid-' + code, App.pid);
   store.sset('cabo-joined-' + code, '1');
+  history.replaceState(null, '', '#' + code);
   App.net = 'connecting';
   showScreen('lobby');
   connectGuest();
@@ -130,7 +145,7 @@ function connectGuest() {
     peer.on('open', dial);
     peer.on('disconnected', () => { if (!peer.destroyed) setTimeout(() => { try { peer.reconnect(); } catch (e) {} }, 1500); });
     peer.on('error', e => {
-      if (e.type === 'peer-unavailable') { App.net = 'hostGone'; refreshChrome(); retryGuest(3000); }
+      if (e.type === 'peer-unavailable') { App.net = App.V ? 'hostGone' : 'notFound'; refreshChrome(); retryGuest(3000); }
       else if (['network', 'server-error', 'socket-error', 'socket-closed'].includes(e.type)) {
         App.net = 'reconnecting'; refreshChrome();
         try { peer.destroy(); } catch (x) {}
@@ -253,7 +268,7 @@ function computeLayout(v) {
   const pileY = oppBottom + 8 + Math.max(ch * ps, room) / 2;
   const pw = cw * ps;
   seats[mine.id] = { s: 1, slot: handPos(W / 2, myCy, 1, myCols), me: true, drawn: { x: W / 2 + pw * 1.3, y: pileY - 4, s: ps * 1.08, r: 0 } };
-  L = { W, H, cw, ch, gap, os, ps, pw, seats, opps, mine, pileY, deckX: W / 2 - pw * 1.3, discX: W / 2, bannerY, handTop };
+  L = { W, H, cw, ch, gap, os, ps, pw, seats, opps, mine, oppW, pileY, deckX: W / 2 - pw * 1.3, discX: W / 2, bannerY, handTop };
   return L;
 }
 
@@ -403,13 +418,14 @@ function renderTable(v, prev) {
   $('#roundLbl').textContent = v.round ? `${t('round')} ${v.round}` : '';
 }
 
-function seatHTML(p, v) {
+function seatHTML(p, v, tight) {
   const tags = [];
   if (p.bot) tags.push(`<span class="tag">${t('bot')}</span>`);
   if (v.cabo && v.cabo.by === p.id) tags.push(`<span class="tag cabo">CABO</span>`);
-  if (v.phase === 'peek' && p.ready) tags.push(`<span class="tag ok">✓</span>`);
+  if (v.phase === 'peek' && p.ready && !tight) tags.push(`<span class="tag ok">✓</span>`);
   if (!p.connected) tags.push(`<span class="tag">${t('disconnected')}</span>`);
-  return `${avatar(p, v)}<span class="nm">${esc(p.id === v.me ? p.name + ' (' + t('you2') + ')' : p.name)}</span><span class="pts">${p.total}</span>${tags.join('')}`;
+  const nm = p.id === v.me ? p.name + ' (' + t('you2') + ')' : tight && p.bot ? p.name.replace(/^Bot /, '') : p.name;
+  return `${avatar(p, v)}<span class="nm">${esc(nm)}</span><span class="pts">${p.total}</span>${tags.join('')}`;
 }
 
 function renderSeats(v) {
@@ -422,7 +438,11 @@ function renderSeats(v) {
     const s = L.seats[p.id];
     el.style.left = s.seatX + 'px';
     el.style.top = s.seatY + 'px';
-    el.innerHTML = seatHTML(p, v);
+    el.style.maxWidth = Math.max(56, L.oppW - 6) + 'px'; // stay inside its own column, even 5 opponents on a phone
+    const tight = L.oppW < 170;
+    el.classList.toggle('tight', tight);
+    el.classList.toggle('tiny', L.oppW < 90); // only avatar + points
+    el.innerHTML = seatHTML(p, v, tight);
     el.classList.toggle('active', v.turn === p.id);
     el.classList.toggle('off', !p.connected);
   });
@@ -678,6 +698,25 @@ function bindLang(root) {
   }));
 }
 
+// Room code typed on the start page: trims spaces and a leading #, takes a pasted link too
+function parseCode(raw) {
+  let s = String(raw || '').trim();
+  if (s.includes('#')) s = s.slice(s.lastIndexOf('#') + 1);
+  s = s.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return s.length >= 4 && s.length <= 8 ? s : null;
+}
+
+function quickHTML() {
+  const q = quickPrefs();
+  return `<div class="quickbox stack" id="quickBox">
+    <div class="rule"><span class="tx">${t('bots')}</span><div class="seg">${[1, 2, 3, 4, 5].map(n => `<button data-qbots="${n}" class="${q.bots === n ? 'on' : ''}">${n}</button>`).join('')}</div></div>
+    <div class="lbl">${t('level')}</div>
+    <div class="seg lv">${BOT_LEVELS.map(l => `<button data-qlevel="${l}" class="${q.level === l ? 'on' : ''}">${t('lv_' + l)}</button>`).join('')}</div>
+    ${rulesPanel(q.rules, true, { open: !!App.quickRulesOpen, id: 'qRules' })}
+    <button class="btn primary big" id="bQuickGo">${t('quickStart')}</button>
+  </div>`;
+}
+
 function renderHome() {
   const code = joinCodeFromHash();
   const el = $('#home');
@@ -688,11 +727,16 @@ function renderHome() {
     <div class="stack">
       <input class="field" id="nameIn" maxlength="16" placeholder="${t('yourName')}" value="${esc(App.name)}" autocomplete="nickname">
       ${code ? `<button class="btn primary big" id="bJoin">${t('joinRoom', { code })}</button>`
-             : `<button class="btn primary big" id="bCreate">${t('create')}</button><button class="btn" id="bQuick">${t('quick')}</button>`}
+             : `<button class="btn primary big" id="bCreate">${t('create')}</button>
+                <button class="btn ${App.quickOpen ? 'open' : ''}" id="bQuick" aria-expanded="${App.quickOpen}">${t('quick')}</button>
+                ${App.quickOpen ? quickHTML() : ''}
+                <form class="codebox" id="codeForm" autocomplete="off"><input class="field" id="codeIn" maxlength="64" placeholder="${t('codePh')}" autocapitalize="characters" spellcheck="false" enterkeyhint="go"><button class="btn" id="bCode" type="submit">${t('joinCode')}</button></form>
+                ${App.codeErr ? `<div class="err" id="codeErr">${esc(App.codeErr)}</div>` : ''}`}
       <div class="row center" style="margin-top:6px">${langSeg()}</div>
       <div class="row center"><button class="btn ghost" id="bRules">${t('rules')}</button><button class="btn ghost" id="bSet">${t('settings')}</button></div>
     </div></div>`;
   const nameIn = el.querySelector('#nameIn');
+  const q = s => el.querySelector(s);
   const takeName = () => {
     Sound.init();
     App.name = nameIn.value.trim().slice(0, 16);
@@ -700,12 +744,34 @@ function renderHome() {
     store.set('cabo-name', App.name);
     return true;
   };
-  nameIn.addEventListener('keydown', e => { if (e.key === 'Enter') (el.querySelector('#bJoin') || el.querySelector('#bCreate')).click(); });
-  el.querySelector('#bJoin') && el.querySelector('#bJoin').addEventListener('click', () => { if (takeName()) startGuest(code); });
-  el.querySelector('#bCreate') && el.querySelector('#bCreate').addEventListener('click', () => { if (takeName()) { startHost(); } });
-  el.querySelector('#bQuick') && el.querySelector('#bQuick').addEventListener('click', () => { if (takeName()) startHost({ quick: true }); });
-  el.querySelector('#bRules').addEventListener('click', openRules);
-  el.querySelector('#bSet').addEventListener('click', openSettings);
+  nameIn.addEventListener('input', () => { App.name = nameIn.value.trim().slice(0, 16); });
+  nameIn.addEventListener('keydown', e => { if (e.key === 'Enter') (q('#bJoin') || q('#bCreate')).click(); });
+  q('#bJoin') && q('#bJoin').addEventListener('click', () => { if (takeName()) startGuest(code); });
+  q('#bCreate') && q('#bCreate').addEventListener('click', () => { if (takeName()) { startHost(); } });
+  q('#bQuick') && q('#bQuick').addEventListener('click', () => { Sound.init(); Sound.play('select'); App.quickOpen = !App.quickOpen; renderHome(); });
+  if (q('#quickBox')) {
+    const pref = quickPrefs();
+    const upd = fn => { fn(pref); saveQuick(pref); Sound.play('select'); renderHome(); };
+    el.querySelectorAll('[data-qbots]').forEach(b => b.addEventListener('click', () => upd(p => { p.bots = +b.dataset.qbots; })));
+    el.querySelectorAll('[data-qlevel]').forEach(b => b.addEventListener('click', () => upd(p => { p.level = b.dataset.qlevel; })));
+    el.querySelectorAll('#qRules [data-rule]').forEach(b => b.addEventListener('click', () => upd(p => {
+      const k = b.dataset.rule;
+      p.rules = sanitizeRules({ ...p.rules, [k]: b.dataset.val === undefined ? !p.rules[k] : +b.dataset.val });
+    })));
+    q('#qRules').addEventListener('toggle', e => { App.quickRulesOpen = e.target.open; });
+    q('#bQuickGo').addEventListener('click', () => { if (takeName()) startHost({ quick: quickPrefs() }); });
+  }
+  if (q('#codeForm')) {
+    q('#codeForm').addEventListener('submit', e => {
+      e.preventDefault();
+      const c = parseCode(q('#codeIn').value);
+      if (!c) { App.codeErr = t('codeBad'); renderHome(); const i = $('#codeIn'); i && i.focus(); return; }
+      App.codeErr = '';
+      if (takeName()) startGuest(c);
+    });
+  }
+  q('#bRules').addEventListener('click', openRules);
+  q('#bSet').addEventListener('click', openSettings);
   bindLang(el);
 }
 
@@ -714,14 +780,17 @@ function renderLobby() {
   const v = App.V;
   const isHost = App.mode === 'host';
   if (!v) {
-    const msg = App.net === 'full' ? t('full') : App.net === 'hostGone' ? t('hostGone') : t('connecting');
+    const msg = App.net === 'full' ? t('full') : App.net === 'notFound' ? t('notFound', { code: App.code }) : App.net === 'hostGone' ? t('hostGone') : t('connecting');
     el.innerHTML = `<div class="panel"><h1 class="title" style="font-size:44px">Cabo</h1><p class="tagline ${App.net === 'connecting' ? 'dots' : ''}">${msg}</p>
       <div class="row center"><button class="btn ghost" id="lvBack">${t('back')}</button></div></div>`;
     el.querySelector('#lvBack').addEventListener('click', leave);
     return;
   }
+  const lvl = p => !p.bot ? '' : isHost
+    ? `<select class="lvl" data-lvl="${esc(p.id)}" aria-label="${t('level')}">${BOT_LEVELS.map(l => `<option value="${l}" ${p.level === l ? 'selected' : ''}>${t('lv_' + l)}</option>`).join('')}</select>`
+    : `<span class="tag">${t('lv_' + (p.level || 'normal'))}</span>`;
   const players = v.players.map(p => `<div class="prow">${avatar(p, v)}<span class="nm">${esc(p.name)}${p.id === v.me ? ` <span class="tag">${t('you2')}</span>` : ''}</span>
-      ${p.id === v.hostId ? `<span class="tag">${t('host')}</span>` : ''}${p.bot ? `<span class="tag">${t('bot')}</span>` : ''}${!p.connected ? `<span class="tag">${t('disconnected')}</span>` : ''}
+      ${p.id === v.hostId ? `<span class="tag">${t('host')}</span>` : ''}${p.bot && !isHost ? `<span class="tag">${t('bot')}</span>` : ''}${lvl(p)}${!p.connected ? `<span class="tag">${t('disconnected')}</span>` : ''}
       ${isHost && p.id !== v.hostId ? `<button class="x" data-rm="${esc(p.id)}">✕</button>` : ''}</div>`).join('');
   el.innerHTML = `<div class="panel stack">
     <div class="row" style="justify-content:space-between"><h2 style="margin:0">${t('lobby')}</h2><span class="tag" style="font-size:13px;padding:4px 10px">${t('room')} ${esc(App.code)}</span></div>
@@ -747,12 +816,18 @@ function renderLobby() {
       setTimeout(() => { const b = q('#bCopy'); if (b) b.textContent = t('copy'); }, 1500);
     });
     q('#bShare') && q('#bShare').addEventListener('click', () => navigator.share({ title: 'Cabo', text: LANG === 'de' ? 'Spiel Cabo mit mir!' : 'Play Cabo with me!', url: shareLink() }).catch(() => {}));
-    q('#bBot').addEventListener('click', () => { Sound.play('join'); Engine.addBot(); });
+    q('#bBot').addEventListener('click', () => { Sound.play('join'); Engine.addBot(store.get('cabo-lobby-level', 'normal')); });
+    el.querySelectorAll('[data-lvl]').forEach(s => s.addEventListener('change', () => {
+      Sound.play('select'); store.set('cabo-lobby-level', s.value); Engine.setBotLevel(s.dataset.lvl, s.value);
+    }));
     q('#bStart').addEventListener('click', () => { Sound.init(); Engine.startGame(); });
     el.querySelectorAll('[data-rule]').forEach(b => b.addEventListener('click', () => {
       Sound.play('select');
       const k = b.dataset.rule;
       Engine.setRule(k, b.dataset.val === undefined ? !v.settings[k] : +b.dataset.val);
+      // remember the host's choice for the next game (bot-only games keep their own set)
+      const R = Engine.state.settings;
+      if (App.quick) { const q = quickPrefs(); q.rules = R; saveQuick(q); } else store.set('cabo-rules', JSON.stringify(R));
     }));
     el.querySelectorAll('[data-rm]').forEach(b => b.addEventListener('click', () => Engine.removePlayer(b.dataset.rm)));
   }
@@ -773,12 +848,13 @@ $('#modal .modal-x').addEventListener('click', closeModal);
 
 function openRules() { openModal(`<h2>${t('rules')}</h2>${rulesHTML(App.V && App.V.settings)}`); }
 
-function rulesPanel(R, isHost) {
+function rulesPanel(R, isHost, opts = {}) {
   const vars = { t: R.target, h: R.target / 2 };
   const seg = k => `<div class="rule"><span class="tx">${t('set_' + k)}</span><div class="seg">${RULE_CHOICES[k].map(o => `<button data-rule="${k}" data-val="${o}" class="${R[k] === o ? 'on' : ''}">${k === 'penalty' ? '+' + o : o}</button>`).join('')}</div></div>`;
   const sw = k => `<div class="switch ${R[k] ? 'on' : ''}" data-rule="${k}"><span class="kn"></span><span class="tx">${t(k === 'easy' ? 'easy' : 'set_' + k, vars)}<small>${t(k === 'easy' ? 'easyHint' : 'set_' + k + 'Hint', vars)}</small></span></div>`;
-  return `<details class="rules" ${isHost ? 'open' : ''}><summary>${t('houseRules')}</summary><div class="stack ${isHost ? '' : 'ro'}">
-    ${seg('redKing')}${sw('blackKing')}${sw('snap')}${seg('penalty')}${sw('protect')}${seg('target')}${sw('half')}${sw('kamikaze')}${sw('easy')}
+  const open = opts.open !== undefined ? opts.open : isHost;
+  return `<details class="rules" ${opts.id ? `id="${opts.id}"` : ''} ${open ? 'open' : ''}><summary>${t('houseRules')}</summary><div class="stack ${isHost ? '' : 'ro'}">
+    ${seg('redKing')}${sw('blackKing')}${sw('snap')}${seg('penalty')}${sw('protect')}${seg('target')}${sw('half')}${sw('kamikaze')}${sw('low')}${sw('easy')}
     ${isHost ? '' : `<div class="muted" style="font-size:12px">${t('hostOnly')}</div>`}</div></details>`;
 }
 

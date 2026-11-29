@@ -47,6 +47,11 @@ const STR = {
     deckStyle: 'Kartenblatt', st_classic: 'Französisch', st_tournament: 'Turnierbild (4 Farben)', st_german: 'Deutsches Blatt',
     sound: 'Sound', language: 'Sprache', close: 'Schließen', scores: 'Punkte', reshuffle: 'Ablage wird neu gemischt',
     disconnected: 'getrennt', you2: 'du', autoplay: '{name} ist weg – ein Bot spielt kurz für sie/ihn.',
+    codePh: 'Raum-Code', joinCode: 'Beitreten', codeBad: 'Gib den Raum-Code ein (4–8 Zeichen, z. B. K7QX2).',
+    notFound: 'Raum {code} nicht gefunden. Stimmt der Code? Läuft das Spiel beim Host noch?',
+    bots: 'Bots', level: 'Stärke', quickStart: 'Spiel starten',
+    lv_easy: 'Leicht', lv_normal: 'Normal', lv_hard: 'Schwer', lv_expert: 'Experte',
+    set_low: 'Kleine Karten 2–6', set_lowHint: 'Mit 2, 3, 4, 5 und 6 jeder Farbe (52 Karten). Sie zählen ihren Wert und haben keine Aktion.',
   },
   en: {
     tagline: 'The card game where the best memory wins.',
@@ -93,6 +98,11 @@ const STR = {
     deckStyle: 'Card deck', st_classic: 'French', st_tournament: 'Tournament (4 colours)', st_german: 'German suits',
     sound: 'Sound', language: 'Language', close: 'Close', scores: 'Scores', reshuffle: 'Reshuffling the discard pile',
     disconnected: 'offline', you2: 'you', autoplay: '{name} left – a bot is covering for them.',
+    codePh: 'Room code', joinCode: 'Join', codeBad: 'Enter the room code (4–8 characters, e.g. K7QX2).',
+    notFound: 'Room {code} not found. Is the code right, and is the host still in the game?',
+    bots: 'Bots', level: 'Level', quickStart: 'Start game',
+    lv_easy: 'Easy', lv_normal: 'Normal', lv_hard: 'Hard', lv_expert: 'Expert',
+    set_low: 'Low cards 2–6', set_lowHint: 'Adds the 2, 3, 4, 5 and 6 of every suit (52 cards). Face value, no action.',
   },
 };
 
@@ -113,24 +123,24 @@ function rulesHTML(R) {
   const half = R.target / 2;
   if (LANG === 'de') return `
     <h3>Ziel</h3><p>Möglichst <b>wenig Punkte</b> in deinen Karten haben. Wer über ${R.target} Punkte kommt, beendet das Spiel – wer dann die wenigsten Punkte hat, gewinnt.</p>
-    <h3>Start</h3><p>Jeder bekommt 4 verdeckte Karten. Am Anfang darfst du dir deine <b>zwei unteren</b> Karten einmal ansehen – merk sie dir!</p>
+    <h3>Start</h3><p>${R.low ? 'Gespielt wird mit 52 Karten (2 bis Ass). ' : ''}Jeder bekommt 4 verdeckte Karten. Am Anfang darfst du dir deine <b>zwei unteren</b> Karten einmal ansehen – merk sie dir!</p>
     <h3>Dein Zug</h3><p>Zieh die oberste Karte vom <b>Stapel</b> oder nimm die offene Karte der <b>Ablage</b>.<br>
     • Du kannst sie mit einer deiner Karten <b>tauschen</b> (die alte kommt offen auf die Ablage).<br>
     • Eine Stapelkarte kannst du auch direkt <b>ablegen</b> – dann darfst du ihre Aktion nutzen.</p>
-    <h3>Aktionen</h3><p>7, 8 – <b>Gucken</b>: eigene Karte ansehen<br>9, 10 – <b>Spionieren</b>: fremde Karte ansehen<br>Bube, Dame – <b>Blind tauschen</b>: eigene mit fremder Karte${R.blackKing ? '<br>Schwarzer König – <b>Gucken & Tauschen</b>: beide ansehen, dann entscheiden' : ''}</p>
-    <h3>Werte</h3><p>Ass 1 · 7–10 nach Zahl · Bube 11 · Dame 12 · schwarzer König 13 · <b>roter König ${R.redKing}</b></p>
+    <h3>Aktionen</h3><p>7, 8 – <b>Gucken</b>: eigene Karte ansehen<br>9, 10 – <b>Spionieren</b>: fremde Karte ansehen<br>Bube, Dame – <b>Blind tauschen</b>: eigene mit fremder Karte${R.blackKing ? '<br>Schwarzer König – <b>Gucken & Tauschen</b>: beide ansehen, dann entscheiden' : ''}${R.low ? '<br>2–6 – keine Aktion' : ''}</p>
+    <h3>Werte</h3><p>Ass 1 · ${R.low ? '2' : '7'}–10 nach Zahl · Bube 11 · Dame 12 · schwarzer König 13 · <b>roter König ${R.redKing}</b></p>
     ${R.snap ? '<h3>Abwerfen ⚡</h3><p>Liegt oben auf der Ablage eine Karte, deren Wert du in deiner Hand hast? Drück <b>Abwerfen</b> und wirf sie blitzschnell drauf – jederzeit, auch wenn du nicht dran bist! Liegst du falsch, gibt es eine <b>Strafkarte</b>.</p>' : ''}
     <h3>CABO!</h3><p>Glaubst du, du hast die wenigsten Punkte, rufst du statt zu ziehen <b>CABO</b>. Alle anderen haben noch einen Zug${R.protect ? ', deine Karten sind dabei geschützt' : ' – und dürfen dir mit Bube/Dame noch Karten unterjubeln'}. Hast du wirklich die wenigsten (oder gleich wenig) Punkte, bekommst du <b>0</b> (oder weniger, wenn deine Hand negativ ist). Sonst: deine Punkte <b>+${R.penalty}</b>.</p>
     ${R.half ? `<h3>Genau-Treffer</h3><p>Landest du genau auf ${R.target} Punkten, fällst du auf ${half} zurück.</p>` : ''}
     ${R.kamikaze ? '<h3>Kamikaze</h3><p>Hast du am Rundenende genau Dame, Dame, Kreuz-König und Pik-König, bekommst du 0 – alle anderen <b>+50</b>.</p>' : ''}`;
   return `
     <h3>Goal</h3><p>Have as <b>few points</b> as possible in your hand. Once someone goes over ${R.target} points the game ends – lowest total wins.</p>
-    <h3>Setup</h3><p>Everyone gets 4 face-down cards. At the start you may look at your <b>two bottom</b> cards once – remember them!</p>
+    <h3>Setup</h3><p>${R.low ? 'Played with 52 cards (2 to Ace). ' : ''}Everyone gets 4 face-down cards. At the start you may look at your <b>two bottom</b> cards once – remember them!</p>
     <h3>Your turn</h3><p>Draw the top card of the <b>deck</b> or take the face-up <b>discard</b>.<br>
     • <b>Swap</b> it with one of your cards (the old one goes face-up onto the discard).<br>
     • A card from the deck can also be <b>discarded</b> right away – then you may use its action.</p>
-    <h3>Actions</h3><p>7, 8 – <b>Peek</b>: look at one of your cards<br>9, 10 – <b>Spy</b>: look at someone else's card<br>Jack, Queen – <b>Blind swap</b>: one of yours with one of theirs${R.blackKing ? '<br>Black King – <b>Look & swap</b>: see both, then decide' : ''}</p>
-    <h3>Values</h3><p>Ace 1 · 7–10 face value · Jack 11 · Queen 12 · black King 13 · <b>red King ${R.redKing}</b></p>
+    <h3>Actions</h3><p>7, 8 – <b>Peek</b>: look at one of your cards<br>9, 10 – <b>Spy</b>: look at someone else's card<br>Jack, Queen – <b>Blind swap</b>: one of yours with one of theirs${R.blackKing ? '<br>Black King – <b>Look & swap</b>: see both, then decide' : ''}${R.low ? '<br>2–6 – no action' : ''}</p>
+    <h3>Values</h3><p>Ace 1 · ${R.low ? '2' : '7'}–10 face value · Jack 11 · Queen 12 · black King 13 · <b>red King ${R.redKing}</b></p>
     ${R.snap ? "<h3>Snap ⚡</h3><p>Is the top discard a rank you hold? Hit <b>Snap</b> and throw yours on top – any time, even when it's not your turn! Wrong card = <b>penalty card</b>.</p>" : ''}
     <h3>CABO!</h3><p>Think you have the lowest hand? Call <b>CABO</b> instead of drawing. Everyone else gets one more turn${R.protect ? ' and your cards are protected' : ' – and may still swap cards with you using a Jack or Queen'}. If you really are lowest (or tied), you score <b>0</b> (or less if your hand is negative). Otherwise: your points <b>+${R.penalty}</b>.</p>
     ${R.half ? `<h3>Exact hit</h3><p>Land on exactly ${R.target} points and you drop back to ${half}.</p>` : ''}

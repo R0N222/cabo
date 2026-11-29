@@ -408,7 +408,7 @@ const Engine = (() => {
     return {
       me: pid, hostId: S.hostId, phase: S.phase, round: S.round, deal: S.deal,
       players: S.players.map(p => ({
-        id: p.id, name: p.name, bot: p.bot, connected: p.connected || p.bot, hand: p.hand,
+        id: p.id, name: p.name, bot: p.bot, level: p.bot ? p.level : undefined, connected: p.connected || p.bot, hand: p.hand,
         total: p.total, ready: p.ready, roundScore: p.roundScore,
       })),
       turn: S.phase === 'play' ? cur().id : null, step: S.step,
@@ -522,11 +522,16 @@ const Engine = (() => {
     S.settings = sanitizeRules({ ...S.settings, [k]: v });
     commit();
   }
+  function setRules(r) {
+    if (S.phase !== 'lobby') return;
+    S.settings = sanitizeRules({ ...S.settings, ...r });
+    commit();
+  }
   function kick() { commit(); }
 
   return {
     create, load, serialize, act, view, addBot, setBotLevel, addPlayer, removePlayer, setConnected,
-    startGame, nextRound, backToLobby, setRule, kick,
+    startGame, nextRound, backToLobby, setRule, setRules, kick,
     get state() { return S; },
     set onChange(fn) { onChange = fn; },
   };

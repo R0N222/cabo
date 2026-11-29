@@ -1,8 +1,8 @@
 // Cabo service worker: makes the game installable and lets the app shell open offline.
 // Network first for everything of our own, so host and players always run the same game version;
 // the cache is only a fallback when there is no connection. Multiplayer itself needs the network.
-const CACHE = 'cabo-v1';
-const SHELL = ['./', 'index.html', 'style.css', 'js/i18n.js', 'js/cards.js', 'js/fx.js', 'js/engine.js', 'js/app.js',
+const CACHE = 'cabo-v2';
+const SHELL = ['./', 'index.html', 'style.css', 'js/i18n.js', 'js/cards.js', 'js/fx.js', 'js/bots.js', 'js/engine.js', 'js/app.js',
   'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {
