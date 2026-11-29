@@ -1,9 +1,15 @@
-// cards.js — Skat deck (32 cards), values, actions and SVG card art
+// cards.js — Skat deck (32 cards, optionally 52 with the low cards 2–6), values, actions and SVG card art
 'use strict';
 
 const SUITS = ['c', 's', 'h', 'd']; // Kreuz/Eichel, Pik/Grün, Herz/Rot, Karo/Schellen
 const RANKS = ['7', '8', '9', 'T', 'B', 'D', 'K', 'A'];
+const LOW_RANKS = ['2', '3', '4', '5', '6']; // house rule "low": plain number cards, no action
 const ALL_CODES = SUITS.flatMap(s => RANKS.map(r => s + r));
+
+// The deck for a round: the Skat deck, plus 2–6 of every suit when the low-cards rule is on
+function deckCodes(rules = DEFAULT_RULES) {
+  return rules.low ? SUITS.flatMap(s => [...LOW_RANKS, ...RANKS].map(r => s + r)) : [...ALL_CODES];
+}
 
 function cardRank(code) { return code[1]; }
 function cardSuit(code) { return code[0]; }
@@ -18,6 +24,7 @@ const DEFAULT_RULES = {
   half: true,        // landing exactly on the target halves your score
   protect: false,    // the Cabo caller's cards can no longer be swapped
   kamikaze: false,   // Dame, Dame, Kreuz-König, Pik-König: you 0, everyone else 50
+  low: false,        // also play with the number cards 2–6 (face value, no action)
   easy: false,       // memory aid: cards you have seen stay face-up for you
 };
 const RULE_CHOICES = { redKing: [-1, 0], penalty: [5, 10, 15], target: [50, 100, 150] };
@@ -105,6 +112,11 @@ function place(markup, x, y, size, rot = 0) {
 }
 
 const PIP_LAYOUTS = {
+  '2': [[100, 70], [100, 230]],
+  '3': [[100, 70], [100, 150], [100, 230]],
+  '4': [[62, 70], [138, 70], [62, 230], [138, 230]],
+  '5': [[62, 70], [138, 70], [62, 230], [138, 230], [100, 150]],
+  '6': [[62, 70], [138, 70], [62, 150], [138, 150], [62, 230], [138, 230]],
   '7': [[62, 70], [138, 70], [62, 150], [138, 150], [62, 230], [138, 230], [100, 110]],
   '8': [[62, 70], [138, 70], [62, 150], [138, 150], [62, 230], [138, 230], [100, 110], [100, 190]],
   '9': [[62, 66], [138, 66], [62, 122], [138, 122], [62, 178], [138, 178], [62, 234], [138, 234], [100, 150]],

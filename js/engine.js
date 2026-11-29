@@ -21,7 +21,7 @@ const Engine = (() => {
       phase: 'lobby', hostId, players: [], deck: [], discard: [], faces: {}, known: {},
       turn: 0, step: 'start', drawn: null, action: null, cabo: null, reveals: [],
       round: 0, deal: 0, starter: rnd(8), settings: { ...DEFAULT_RULES }, fx: [], seq: 0,
-      history: [], turnCount: 0, results: null,
+      history: [], turnCount: 0, results: null, kept: {},
     };
     addPlayer(hostId, hostName, false);
     return S;
@@ -33,6 +33,8 @@ const Engine = (() => {
     S.players.forEach(p => { if (!p.bot && p.id !== S.hostId) p.connected = false; });
     S.reveals = [];
     S.settings = sanitizeRules(S.settings);
+    S.kept = S.kept || {};
+    S.players.forEach(p => { if (p.bot && !BOT_LEVELS.includes(p.level)) p.level = 'normal'; p.forgot = p.forgot || []; });
     if (S.phase === 'play' && S.step === 'action' && S.action && S.action.kind === 'king') S.action.decide = !!(S.action.own && S.action.opp);
   }
 
@@ -47,7 +49,11 @@ const Engine = (() => {
   const top = () => S.discard[S.discard.length - 1];
   const locked = pid => !!(S.settings.protect && S.cabo && S.cabo.by === pid); // caller's cards are safe from swaps
   function fx(type, data = {}) { S.fx.push({ seq: ++S.seq, type, ...data }); if (S.fx.length > 40) S.fx.shift(); }
-  function know(pid, id) { (S.known[pid] || (S.known[pid] = new Set())).add(id); }
+  function know(pid, id) {
+    (S.known[pid] || (S.known[pid] = new Set())).add(id);
+    const p = player(pid);
+    if (p && p.forgot && p.forgot.length) p.forgot = p.forgot.filter(x => x !== id); // seen again: remembered again
+  }
   function knowAll(id) { S.players.forEach(p => know(p.id, id)); }
   function reveal(id, to, ms) {
     const r = { id, to, until: ms ? Date.now() + ms : 0 };
@@ -57,20 +63,27 @@ const Engine = (() => {
   function unreveal(id, to) { S.reveals = S.reveals.filter(r => !(r.id === id && r.to === to)); }
 
   // ---------- lobby ----------
-  function addPlayer(id, name, bot) {
+  function addPlayer(id, name, bot, level) {
     if (player(id)) { const p = player(id); p.connected = true; if (name) p.name = name; return p; }
     if (S.phase !== 'lobby' || S.players.length >= 6) return null;
-    const p = { id, name: (name || 'Player').slice(0, 16), bot, connected: true, hand: [], total: 0, ready: false };
+    const p = { id, name: (name || 'Player').slice(0, 16), bot, connected: true, hand: [], total: 0, ready: false, forgot: [] };
+    if (bot) p.level = BOT_LEVELS.includes(level) ? level : 'normal';
     S.players.push(p);
     S.known[id] = new Set();
     fx('join', { pid: id });
     return p;
   }
-  function addBot() {
+  function addBot(level) {
     if (S.phase !== 'lobby' || S.players.length >= 6) return;
     const used = new Set(S.players.map(p => p.name));
     const name = 'Bot ' + (BOT_NAMES.find(n => !used.has('Bot ' + n)) || rnd(99));
-    addPlayer('bot-' + Math.random().toString(36).slice(2, 8), name, true);
+    addPlayer('bot-' + Math.random().toString(36).slice(2, 8), name, true, level);
+    commit();
+  }
+  function setBotLevel(id, level) {
+    const p = player(id);
+    if (!p || !p.bot || S.phase !== 'lobby' || !BOT_LEVELS.includes(level)) return;
+    p.level = level;
     commit();
   }
   function removePlayer(id) {
@@ -89,6 +102,11 @@ const Engine = (() => {
     const t = S.discard.pop();
     S.deck = shuffle(S.discard);
     S.discard = [t];
+    // Shuffled back face-down: nobody knows these cards any more (they were known only as discards)
+    const back = new Set(S.deck);
+    for (const k in S.known) S.deck.forEach(id => S.known[k].delete(id));
+    S.players.forEach(p => { if (p.forgot) p.forgot = p.forgot.filter(id => !back.has(id)); });
+    S.deck.forEach(id => { delete S.kept[id]; });
     fx('reshuffle');
   }
 
@@ -96,11 +114,13 @@ const Engine = (() => {
     S.deal++;
     S.round++;
     S.faces = {};
-    const codes = shuffle([...ALL_CODES]);
+    const codes = shuffle(deckCodes(S.settings));
     S.deck = codes.map((c, i) => { const id = S.deal * 100 + i; S.faces[id] = c; return id; });
     S.discard = [];
     S.reveals = [];
     S.known = {};
+    S.kept = {};
+    S.players.forEach(p => { p.forgot = []; });
     for (let k = 0; k < 4; k++) S.players.forEach(p => { if (k === 0) p.hand = []; p.hand.push(S.deck.pop()); });
     S.players.forEach(p => {
       S.known[p.id] = new Set([p.hand[1], p.hand[3]]);
@@ -237,6 +257,10 @@ const Engine = (() => {
         const old = p.hand[a.slot];
         if (old == null) return;
         p.hand[a.slot] = S.drawn.id;
+        if (S.drawn.from === 'deck') { // public hint for card-reading bots: they kept it instead of that card
+          const ov = cardValue(S.faces[old], S.settings);
+          S.kept[S.drawn.id] = S.known[pid].has(old) ? ov : Math.min(ov, 6);
+        }
         S.discard.push(old);
         knowAll(old);
         fx('swap', { pid, slot: a.slot, id: old });
@@ -396,89 +420,47 @@ const Engine = (() => {
   }
 
   // ---------- bots ----------
-  const AVG = 7.4;
-  const val = id => cardValue(S.faces[id], S.settings);
+  // What a bot may know: cards it saw (S.known) minus what its level made it forget.
+  const remembers = (p, id) => S.known[p.id] && S.known[p.id].has(id) && !(p.forgot && p.forgot.includes(id));
+  const botLevel = p => (p.bot ? p.level : 'normal'); // a player who left is covered at normal level
 
-  function botKnowledge(p) {
-    const k = S.known[p.id];
-    const slots = p.hand.map((id, i) => ({ id, i })).filter(x => x.id != null);
-    const knownSlots = slots.filter(x => k.has(x.id));
-    const unknown = slots.filter(x => !k.has(x.id));
-    let worst = null;
-    knownSlots.forEach(x => { if (!worst || val(x.id) > val(worst.id)) worst = x; });
-    const est = knownSlots.reduce((a, x) => a + val(x.id), 0) + unknown.length * AVG;
-    return { k, slots, knownSlots, unknown, worst, est };
+  // The seat view a bot decides from: only faces it remembers, plus what is public at the table
+  // (the discard pile, who has seen which card, which drawn card someone kept instead of which discard).
+  function seatInfo(p) {
+    const face = id => (remembers(p, id) ? S.faces[id] : null);
+    const pool = [];
+    for (const id in S.faces) if (!remembers(p, +id) && !S.discard.includes(+id)) pool.push(S.faces[id]);
+    const pick = pk => pk && { owner: pk.owner, slot: pk.slot, id: pk.id, face: face(pk.id) };
+    return {
+      me: p.id, level: botLevel(p), settings: S.settings, step: S.step, turnCount: S.turnCount, deal: S.deal,
+      cabo: S.cabo, top: S.discard.length ? S.faces[top()] : null,
+      drawn: S.drawn && { from: S.drawn.from, face: S.faces[S.drawn.id] }, // the drawer always sees the drawn card
+      action: S.action && { kind: S.action.kind, decide: S.action.decide, own: pick(S.action.own), opp: pick(S.action.opp) },
+      pool,
+      players: S.players.map(o => ({
+        id: o.id, me: o === p, total: o.total, locked: o !== p && locked(o.id),
+        hand: o.hand.map((id, slot) => ({ id, slot })).filter(c => c.id != null).map(c => ({
+          id: c.id, slot: c.slot, face: face(c.id), ub: S.kept[c.id], ownerKnows: !!(S.known[o.id] && S.known[o.id].has(c.id)),
+        })),
+      })),
+    };
   }
 
-  function oppCards(p, forSwap) {
-    const out = [];
-    S.players.forEach(o => {
-      if (o.id === p.id) return;
-      if (forSwap && locked(o.id)) return;
-      o.hand.forEach((id, i) => id != null && out.push({ owner: o.id, slot: i, id }));
-    });
-    return out;
+  // Lower levels forget: once per own turn, each remembered card in a hand may slip from memory
+  function forget(p) {
+    const L = Bots.level(botLevel(p));
+    if (!L.forgetOwn && !L.forgetOpp) return;
+    S.players.forEach(o => o.hand.forEach(id => {
+      if (id == null || !remembers(p, id)) return;
+      if (Math.random() < (o === p ? L.forgetOwn : L.forgetOpp)) p.forgot.push(id);
+    }));
   }
 
   function botStep(p) {
-    const K = botKnowledge(p);
-    if (S.step === 'start') {
-      const turnsEach = S.turnCount / S.players.length;
-      const urge = turnsEach >= 10 || (turnsEach >= 6 && K.est <= 16);
-      if (!S.cabo && turnsEach >= 1.5 && (urge || ((K.est <= 5 || (K.est <= 9 && K.unknown.length === 0 && turnsEach >= 2.5)) && K.unknown.length <= 1))) {
-        return act(p.id, { t: 'cabo' });
-      }
-      const t = top();
-      if (t != null && K.slots.length) {
-        const tv = val(t);
-        if (tv <= 2 && (K.unknown.length || (K.worst && val(K.worst.id) > tv + 2))) return act(p.id, { t: 'draw', from: 'discard' });
-        if (tv <= 5 && K.worst && val(K.worst.id) >= tv + 5) return act(p.id, { t: 'draw', from: 'discard' });
-      }
-      return act(p.id, { t: 'draw', from: 'deck' });
-    }
-    if (S.step === 'drawn') {
-      const dv = val(S.drawn.id);
-      const swapWorst = K.worst && val(K.worst.id) > dv;
-      if (S.drawn.from === 'discard') {
-        const target = swapWorst ? K.worst : (K.unknown[0] || K.worst || K.slots[0]);
-        return target ? act(p.id, { t: 'swap', slot: target.i }) : act(p.id, { t: 'discard' });
-      }
-      if (K.worst && val(K.worst.id) > dv + 1) return act(p.id, { t: 'swap', slot: K.worst.i });
-      if (K.unknown.length && dv <= 5) return act(p.id, { t: 'swap', slot: K.unknown[rnd(K.unknown.length)].i });
-      return act(p.id, { t: 'discard' });
-    }
-    if (S.step === 'action') {
-      const A = S.action;
-      const opp = oppCards(p, A.kind !== 'spy');
-      if (A.kind === 'peek') {
-        const u = K.unknown[0];
-        return u ? act(p.id, { t: 'pick', owner: p.id, slot: u.i }) : act(p.id, { t: 'skip' });
-      }
-      if (A.kind === 'spy') {
-        const u = opp.filter(c => !K.k.has(c.id));
-        const c = (u.length ? u : opp)[rnd((u.length ? u : opp).length)];
-        return c ? act(p.id, { t: 'pick', owner: c.owner, slot: c.slot }) : act(p.id, { t: 'skip' });
-      }
-      const lowKnown = opp.filter(c => K.k.has(c.id)).sort((a, b) => val(a.id) - val(b.id))[0];
-      if (A.kind === 'swap') {
-        if (!A.own) {
-          const mine = K.worst && val(K.worst.id) >= 8 ? K.worst : null;
-          if (!mine || (lowKnown && val(lowKnown.id) >= val(mine.id))) return act(p.id, { t: 'skip' });
-          return act(p.id, { t: 'pick', owner: p.id, slot: mine.i });
-        }
-        const c = lowKnown && val(lowKnown.id) < val(A.own.id) ? lowKnown : opp.filter(c => !K.k.has(c.id))[0] || opp[rnd(opp.length)];
-        return act(p.id, { t: 'pick', owner: c.owner, slot: c.slot });
-      }
-      if (A.kind === 'king') {
-        if (A.decide) return act(p.id, { t: 'king', swap: val(A.opp.id) < val(A.own.id) });
-        if (!A.own) {
-          const mine = K.worst && val(K.worst.id) >= 7 ? K.worst : (K.unknown[0] || K.worst);
-          return mine ? act(p.id, { t: 'pick', owner: p.id, slot: mine.i }) : act(p.id, { t: 'skip' });
-        }
-        const c = lowKnown && !K.k.has(A.own.id) ? lowKnown : (opp.filter(c => !K.k.has(c.id))[0] || opp[rnd(opp.length)]);
-        return act(p.id, { t: 'pick', owner: c.owner, slot: c.slot });
-      }
-    }
+    if (!p.forgot) p.forgot = [];
+    if (S.step === 'start' && p.bot) forget(p);
+    const a = Bots.step(seatInfo(p));
+    if (a) act(p.id, a);
   }
 
   // Bots throw matching cards they remember onto the pile
@@ -488,14 +470,15 @@ const Engine = (() => {
     const r = cardRank(S.faces[t]);
     S.players.forEach(p => {
       if (!p.bot || (S.cabo && S.cabo.by === p.id)) return;
-      const k = S.known[p.id];
-      const slot = p.hand.findIndex(id => id != null && k.has(id) && cardRank(S.faces[id]) === r);
-      if (slot < 0 || Math.random() < 0.25) return;
+      const L = Bots.level(p.level);
+      // only cards it remembers; good bots keep a red King (-1) rather than throw it away
+      const slot = p.hand.findIndex(id => id != null && remembers(p, id) && cardRank(S.faces[id]) === r && (!L.smart || cardValue(S.faces[id], S.settings) > 0));
+      if (slot < 0 || Math.random() >= L.snapP) return;
       const id = p.hand[slot];
       later(() => {
         if (S.phase !== 'play' || p.hand[slot] !== id || top() == null || cardRank(S.faces[top()]) !== r) return;
         act(p.id, { t: 'snap', slot });
-      }, 900 + rnd(1400));
+      }, L.snapMs[0] + rnd(L.snapMs[1] - L.snapMs[0]));
     });
   }
 
@@ -542,7 +525,7 @@ const Engine = (() => {
   function kick() { commit(); }
 
   return {
-    create, load, serialize, act, view, addBot, addPlayer, removePlayer, setConnected,
+    create, load, serialize, act, view, addBot, setBotLevel, addPlayer, removePlayer, setConnected,
     startGame, nextRound, backToLobby, setRule, kick,
     get state() { return S; },
     set onChange(fn) { onChange = fn; },
